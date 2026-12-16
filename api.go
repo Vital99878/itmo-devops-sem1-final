@@ -53,14 +53,25 @@ func readArchiveFromRequest(w http.ResponseWriter, r *http.Request) ([]byte, err
 }
 
 func (a *api) uploadPrices(w http.ResponseWriter, r *http.Request) {
+	parse := parseZipProducts
+	if types, ok := r.URL.Query()["type"]; ok {
+		if len(types) != 1 || (types[0] != "zip" && types[0] != "tar") {
+			http.Error(w, "expected type=zip or type=tar", http.StatusBadRequest)
+			return
+		}
+		if types[0] == "tar" {
+			parse = parseTarProducts
+		}
+	}
+
 	archive, err := readArchiveFromRequest(w, r)
 	if err != nil {
 		http.Error(w, "cannot read archive: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	products, err := parseZipProducts(archive)
+	products, err := parse(archive)
 	if err != nil {
-		http.Error(w, "invalid ZIP or CSV: "+err.Error(), http.StatusBadRequest)
+		http.Error(w, "invalid archive or CSV: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	stats, err := a.store.importProducts(r.Context(), products)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"encoding/csv"
@@ -10,6 +11,9 @@ import (
 	"strconv"
 	"strings"
 )
+
+// A small ZIP can expand to a much larger CSV.
+const maxCSVBytes = 64 << 20
 
 var csvHeader = []string{"id", "name", "category", "price", "create_date"}
 
@@ -21,7 +25,7 @@ func parseZipProducts(data []byte) ([]product, error) {
 
 	var csvFile *zip.File
 	for _, file := range reader.File {
-		if file.FileInfo().IsDir() || !strings.EqualFold(filepath.Ext(file.Name), ".csv") {
+		if !file.Mode().IsRegular() || !strings.EqualFold(filepath.Ext(file.Name), ".csv") {
 			continue
 		}
 		if csvFile != nil {
@@ -32,14 +36,53 @@ func parseZipProducts(data []byte) ([]product, error) {
 	if csvFile == nil {
 		return nil, fmt.Errorf("ZIP does not contain a CSV file")
 	}
+	if csvFile.UncompressedSize64 > maxCSVBytes {
+		return nil, fmt.Errorf("CSV too large")
+	}
 
 	input, err := csvFile.Open()
 	if err != nil {
 		return nil, fmt.Errorf("open CSV: %w", err)
 	}
 	defer input.Close()
+	return parseCSVProducts(input)
+}
 
-	readerCSV := csv.NewReader(input)
+func parseTarProducts(data []byte) ([]product, error) {
+	reader := tar.NewReader(bytes.NewReader(data))
+	var products []product
+	for {
+		entry, err := reader.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read TAR: %w", err)
+		}
+		if entry.Typeflag != tar.TypeReg || !strings.EqualFold(filepath.Ext(entry.Name), ".csv") {
+			continue
+		}
+		if products != nil {
+			return nil, fmt.Errorf("TAR contains multiple CSV files")
+		}
+		if entry.Size > maxCSVBytes {
+			return nil, fmt.Errorf("CSV too large")
+		}
+		// Read the current member before Next advances to the following header.
+		products, err = parseCSVProducts(reader)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if products == nil {
+		return nil, fmt.Errorf("TAR does not contain a CSV file")
+	}
+	return products, nil
+}
+
+func parseCSVProducts(input io.Reader) ([]product, error) {
+	limited := &io.LimitedReader{R: input, N: maxCSVBytes + 1}
+	readerCSV := csv.NewReader(limited)
 	readerCSV.FieldsPerRecord = -1
 	header, err := readerCSV.Read()
 	if err != nil {
@@ -98,6 +141,9 @@ func parseZipProducts(data []byte) ([]product, error) {
 			return nil, err
 		}
 		products = append(products, product{ID: id, Name: name, Category: category, Price: price, CreateDate: created})
+	}
+	if limited.N == 0 {
+		return nil, fmt.Errorf("CSV too large")
 	}
 	return products, nil
 }

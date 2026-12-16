@@ -1,70 +1,123 @@
-# Финальный проект 1 семестра — простой уровень
+# Финальный проект ИТМО · продвинутый уровень
 
-Учебный HTTP API на Go для загрузки CSV из ZIP в PostgreSQL и выгрузки содержимого БД обратно в ZIP. Следующий этап — расширение до продвинутого уровня (TAR и SSH-деплой).
+Сервис на Go принимает цены из ZIP и TAR, записывает строки в PostgreSQL и выгружает все данные в ZIP. Запускать команды из корня проекта в Bash.
 
-## Требования
+| Команда | Где выполняется работа |
+| --- | --- |
+| `./scripts/prepare.sh` | На текущей машине скачивает зависимости Go и подготавливает БД |
+| `./scripts/run.sh` | На текущей машине собирает и запускает API |
+| `./scripts/run.sh "$SERVER_IP" "$SSH_KEY_PATH"` | Из WSL или Linux разворачивает БД и API на учебной ВМ по SSH |
+| `bash scripts/tests.sh 2` | Проверяет API и PostgreSQL на localhost |
 
-- Linux (Ubuntu/WSL2) с Bash и `curl`.
-- Go 1.23.3 или новее в пределах совместимой версии.
-- PostgreSQL 15+ и клиент `psql`, порт `5432`.
-- Для автоматического создания учебной роли на локальной машине — доступ `sudo` к пользователю `postgres`.
+## Развёртывание на учебной ВМ
 
-## Подготовка в Ubuntu/WSL
+Понадобятся учебная ВМ `cse-linux` с Ubuntu 24.04, SSH-доступ и локальные команды `ssh` и `scp`. На ВМ для первоначальной установки пакетов и создания базы нужен доступ к `sudo` без запроса пароля. Для скачивания пакетов и зависимостей требуется сеть.
+
+Введите IPv4-адрес ВМ и путь к приватному ключу на **локальной** машине. Для пути используйте абсолютный адрес файла. Приватный ключ остаётся на клиенте.
 
 ```bash
-sudo apt update
-sudo apt install -y postgresql postgresql-client curl unzip zip
+read -rp 'IPv4 учебной ВМ: ' SERVER_IP
+read -rp 'Абсолютный путь к ключу: ' SSH_KEY_PATH
+./scripts/run.sh "$SERVER_IP" "$SSH_KEY_PATH"
+```
+
+По умолчанию скрипт подключается как `ubuntu` на порт `22`. При необходимости задайте `DEPLOY_USER` и `DEPLOY_PORT`. Парольную фразу ключа удобнее заранее ввести через `ssh-add "$SSH_KEY_PATH"`. Перед первым подключением сверьте отпечаток ключа сервера.
+
+[Схема развёртывания в Mermaid](arch/deployment-automation.mmd)
+
+1. Локальный `run.sh` создаёт каталог `~/itmo-devops-sem1-final` на ВМ. Через SCP передаёт исходники Go, `go.mod`, `go.sum` и два скрипта запуска.
+2. На ВМ `prepare.sh --remote` при необходимости устанавливает Go, curl, сервер и клиент PostgreSQL, запускает PostgreSQL и создаёт недостающие роль, базу и таблицу.
+3. На ВМ `REDEPLOY=1 bash scripts/run.sh` сначала собирает новый бинарный файл. При ошибке сборки прежний процесс остаётся работать. При успешной сборке скрипт сверяет PID с исполняемым файлом, останавливает прежний процесс и запускает новый. На время переключения возможен короткий перерыв.
+4. Если новый процесс не прошёл проверку запуска, скрипт пытается вернуть предыдущий бинарный файл. Даже при успешном откате команда сообщает об ошибке. Откат касается только приложения.
+5. Локальный скрипт открывает ещё один сеанс SSH и проверяет `/healthz` на ВМ. При успехе в stdout выводится только IP-адрес. Сообщения о ходе работы идут в stderr.
+
+Проверка из WSL через SSH при стандартных параметрах подключения выполняется так же, как внутри скрипта.
+
+```bash
+ssh -i "$SSH_KEY_PATH" -o IdentitiesOnly=yes "ubuntu@$SERVER_IP" \
+  'curl -fsS http://127.0.0.1:8080/healthz'
+```
+
+Ожидаемый ответ — `ok`. Прямой доступ снаружи зависит от сетевых правил ВМ. API не требует аутентификации. Ограничьте доступ к порту 8080 учебным окружением. Для проверки через SSH доступ извне к портам 8080 и 5432 не требуется.
+
+## Локальный запуск в Ubuntu или WSL
+
+Нужны Go 1.23.3 или новее, PostgreSQL 15+, Bash, curl, `flock` и `start-stop-daemon`. Установленный Go 1.21+ с `GOTOOLCHAIN=auto` может скачать нужную версию компилятора по `go.mod`.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y golang-go postgresql postgresql-client curl zip unzip tar
 sudo service postgresql start
 ./scripts/prepare.sh
-```
-
-`prepare.sh` скачивает Go-зависимости, подключается к PostgreSQL и создаёт таблицу `prices`. Если локальная учебная роль/БД отсутствует, пытается создать их через `sudo -u postgres`.
-
-Параметры подключения по умолчанию (заданы в задании): `POSTGRES_HOST=localhost`, `POSTGRES_PORT=5432`, `POSTGRES_USER=validator`, `POSTGRES_PASSWORD=val1dat0r`, `POSTGRES_DB=project-sem-1`.
-
-**Это учебные реквизиты.** Для настоящего сервера нужны отдельные секреты и безопасная конфигурация подключения.
-
-## Запуск и остановка
-
-```bash
 ./scripts/run.sh
-curl -i http://localhost:8080/healthz
+curl -fsS http://127.0.0.1:8080/healthz
 ```
 
-Приложение запускается в фоне после сборки. Журнал: `.build/price-api.log`; PID: `.build/price-api.pid`. Остановить:
+Локальный `prepare.sh` использует уже установленную СУБД. Для создания стандартной учебной базы и роли он при необходимости вызывает `sudo -u postgres`. При собственных параметрах подключения подготовьте роль и БД заранее.
+
+| Переменная | Значение по умолчанию |
+| --- | --- |
+| `POSTGRES_HOST` | `localhost` |
+| `POSTGRES_PORT` | `5432` |
+| `POSTGRES_DB` | `project-sem-1` |
+| `POSTGRES_USER` | `validator` |
+| `POSTGRES_PASSWORD` | `val1dat0r` |
+| `APP_PORT` | `8080` |
+
+Это учебные реквизиты из задания. Для локальной пересборки уже работающего сервиса выполните `REDEPLOY=1 ./scripts/run.sh`. Обычный повторный запуск проверяет готовность процесса и сохраняет его. Журнал находится в `.build/price-api.log`, PID — в `.build/price-api.pid`. После перезагрузки машины запустите приложение снова.
+
+Для остановки выполните в каталоге проекта на той машине, где работает API, команду с проверкой PID и пути к бинарному файлу.
 
 ```bash
-kill "$(cat .build/price-api.pid)"
+start-stop-daemon --stop --pidfile "$PWD/.build/price-api.pid" \
+  --exec "$PWD/.build/price-api" --retry=TERM/10 --remove-pidfile
 ```
 
-Изменить порт HTTP можно через `APP_PORT`.
+## HTTP API
 
-## API
+| Метод и путь | Результат |
+| --- | --- |
+| `GET /healthz` | `200 ok` при доступной БД, `503` при потере связи |
+| `POST /api/v0/prices` | Импорт ZIP по умолчанию |
+| `POST /api/v0/prices?type=zip` | Импорт ZIP |
+| `POST /api/v0/prices?type=tar` | Импорт обычного TAR без gzip |
+| `GET /api/v0/prices` | ZIP с одним `data.csv` и всеми строками в порядке добавления |
 
-`POST /api/v0/prices` принимает ZIP с одним CSV (с заголовком `id,name,category,price,create_date`). Поддерживаются загрузка через `multipart/form-data` в поле `file` (так делают автотесты) и прямое тело запроса с ZIP. Ограничение на размер HTTP-запроса — 20 MiB.
+POST принимает архив в поле `file` формы `multipart/form-data` или непосредственно в теле запроса. Внутри нужен один CSV, допустима вложенная папка. Заголовок — `id,name,category,price,create_date`. Размер HTTP-запроса ограничен 20 МиБ, распакованного CSV — 64 МиБ. Неизвестный или повторный `type`, повреждённый архив и отсутствие единственного CSV приводят к HTTP 400.
 
 ```bash
-curl -F "file=@sample_data.zip" http://localhost:8080/api/v0/prices
+api=http://127.0.0.1:8080/api/v0/prices
+curl -fsS -F 'file=@sample_data.zip' "$api?type=zip"
 ```
 
-Ответ — JSON: `total_items` (добавленные строки), `total_categories` (различные категории в БД), `total_price` (общая стоимость всех строк БД). На простом уровне дубликаты намеренно не фильтруются.
+Для первого импорта примера в пустую таблицу ответ будет таким.
 
-`GET /api/v0/prices` возвращает ZIP с файлом `data.csv`, содержащим все строки из БД:
+```json
+{"total_items":12,"total_categories":5,"total_price":4740.39}
+```
+
+`total_items` считает добавленные строки текущего запроса. `total_categories` и `total_price` учитывают всю таблицу `prices`. Каждая загрузка выполняется в одной транзакции. Повторный импорт добавляет строки ещё раз.
 
 ```bash
-curl -o prices.zip http://localhost:8080/api/v0/prices
-unzip -p prices.zip data.csv
+tmp=$(mktemp -d)
+tar -cf "$tmp/data.tar" -C sample_data data.csv
+curl -fsS -F "file=@$tmp/data.tar" "$api?type=tar"
+curl -fsS "$api" -o "$tmp/prices.zip"
+unzip -p "$tmp/prices.zip" data.csv
 ```
 
 ## Тестирование
 
+`go test ./...` запускает тесты обработчиков и архивов без СУБД. Для интеграционных проверок сначала запустите проект локально с параметрами по умолчанию. Скрипт добавляет тестовые цены в БД. Для временных ZIP, TAR и CSV используйте отдельный каталог.
+
 ```bash
 go test ./...
-./scripts/tests.sh 1
+script="$PWD/scripts/tests.sh"
+for level in 1 2; do
+  (cd "$(mktemp -d)" && bash "$script" "$level") || break
+done
 ```
 
-Исходный `scripts/tests.sh` и `.github/workflows/go_check.yaml` менять нельзя. После каждого коммита просматривайте результаты **Test Level 1** в GitHub Actions; общий зелёный статус не означает, что прошли все уровни.
+В GitHub Actions проверяйте результат шага **Test Level 2**. Штатный workflow запускается для push в `main` или `master` и для pull request в эти ветки. Он тестирует сервис и PostgreSQL на runner. Проверку SSH-развёртывания выполняют отдельно на учебной ВМ.
 
-## О проекте
-
-Учебная работа первого семестра ИТМО. Для вопросов по реализации — автор репозитория.
+Автор проекта — [Vital99878](https://github.com/Vital99878).

@@ -1,6 +1,55 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+deploy_remote() {
+  local server_ip="$1"
+  local ssh_key="$2"
+
+  if [[ -z "$server_ip" || ! -f "$ssh_key" || ! -r "$ssh_key" ]]; then
+    echo "Нужны IP сервера и читаемый файл SSH-ключа" >&2
+    return 2
+  fi
+
+    local target="ubuntu@$server_ip"
+    local remote_dir="itmo-devops-sem1-final"
+    local project_dir
+    project_dir="$(dirname "${BASH_SOURCE[0]}")/.."
+
+    # Создание директории на ВМ
+    ssh -i "$ssh_key" -o IdentitiesOnly=yes "$target" "mkdir -p $remote_dir"
+
+    # Передача файлов проекта
+    scp -i "$ssh_key" -o IdentitiesOnly=yes -r \
+      "$project_dir"/*.go "$project_dir/go.mod" "$project_dir/go.sum" \
+      "$project_dir/scripts" "$target:$remote_dir/"
+
+    # Подготовка окружения проекта на удалённом сервере
+    echo "[deploy] Preparing remote environment..." >&2
+
+    ssh -i "$ssh_key" -o IdentitiesOnly=yes "$target" \
+      "bash '$remote_dir/scripts/prepare.sh'" >&2
+
+    # Сборка и запуск приложения на ВМ
+    ssh -i "$ssh_key" -o IdentitiesOnly=yes "$target" \
+      "bash '$remote_dir/scripts/run.sh'" >&2
+
+    # Сборка и запуск приложения на ВМ
+    ssh -i "$ssh_key" -o IdentitiesOnly=yes "$target" \
+      "REDEPLOY=1 bash '$remote_dir/scripts/run.sh'" >&2
+}
+
+case "$#" in
+  0) ;;  # Продолжаем локальный запуск ниже
+  2)
+    deploy_remote "$1" "$2"
+    exit 0
+    ;;
+  *)
+    echo "Использование: $0 [IP ПУТЬ_К_КЛЮЧУ]" >&2
+    exit 2
+    ;;
+esac
+
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 export APP_PORT="${APP_PORT:-8080}"

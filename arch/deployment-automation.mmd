@@ -1,0 +1,19 @@
+sequenceDiagram
+actor U as Ты
+participant L as run.sh
+participant S as Удалённый сервер
+participant DB as PostgreSQL
+participant API as Go API
+
+    U->>L: Запуск скрипта
+    L->>S: Подключение по SSH
+    L->>S: Передача файлов проекта
+    S->>S: Подготовка окружения
+    S->>DB: Подготовка базы данных
+    S->>API: Сборка и запуск
+    S->>API: GET /healthz
+    API->>DB: Проверка подключения
+    DB-->>API: OK
+    API-->>S: 200 OK
+    S-->>L: Сервис готов
+    L-->>U: IP-адрес сервера
